@@ -13,7 +13,7 @@
 | **Term** | Fall 2026 |
 | **Instructor** | _<instructor name>_ |
 | **Submission Date** | _<date>_ |
-| **Document Version** | 1.0 |
+| **Document Version** | 1.1 |
 
 ### Group Members
 
@@ -53,11 +53,11 @@
 
 ## 1. Executive Summary
 
-TradePulse is a cloud-native **quantitative trading platform and data engineering pipeline**. It exposes a REST API through which traders place buy/sell orders, the transactional records are persisted in a relational database, and the accumulated trade history is then processed through a **Medallion Architecture (Bronze → Silver → Gold)** into an **analytical star schema** that powers a business intelligence dashboard.
+TradePulse is a containerised, cloud-portable **quantitative trading platform and data engineering pipeline**. It exposes a REST API through which traders place buy/sell orders, the transactional records are persisted in a relational database, and the accumulated trade history is then processed through a **Medallion Architecture (Bronze → Silver → Gold)** into an **analytical star schema** that powers a business intelligence dashboard.
 
 The project deliberately covers the complete modern big data lifecycle in one continuous, verifiable pipeline:
 
-> API ingestion → relational storage → 1M+ record scale → lakehouse transformation → dimensional model → analytics dashboard, all delivered through automated testing, containerization, CI/CD with a static-analysis quality gate, and a zero-downtime cloud deployment.
+> API ingestion → relational storage → 1M+ record scale → lakehouse transformation → dimensional model → analytics dashboard, all delivered through automated testing, containerization, CI/CD with a static-analysis quality gate, and a zero-downtime blue-green cloud deployment. The project is deployed live in the cloud, but does not depend on any one provider; the platform will be chosen later.
 
 Rather than selecting a generic retail or messaging use case, the project uses **quantitative finance** as its domain. This choice is justified because financial market data is genuinely high-volume and time-series in nature, because system downtime in a trading system has direct monetary consequences (which makes blue-green deployment a real requirement rather than an academic checkbox), and because risk/portfolio analytics naturally produce the numeric facts and descriptive dimensions required by dimensional modelling.
 
@@ -78,8 +78,9 @@ Retail and small-scale trading activity generates a high-volume stream of transa
 TradePulse solves these gaps by separating the pipeline into clear layers:
 
 - The **API + relational database** remain optimised for fast transactional writes (OLTP).
-- A **Medallion pipeline** extracts that operational data into an S3 lakehouse, progressively cleans and enriches it, and finally materialises a **dimensional star schema** (Gold layer) optimised for analytical reads (OLAP).
-- The **dashboard** queries only the Gold layer, so it stays fast regardless of how large the transactional table becomes.
+- A **Medallion pipeline** extracts that operational data into a Parquet data lake, progressively cleans and enriches it, and finally materialises a **dimensional star schema** (Gold layer) optimised for analytical reads (OLAP).
+- The pipeline is **metadata-driven**: control tables define what runs and in what order, and a scheduler starts it with one command.
+- The **dashboard** queries only Gold-layer data, so it stays fast regardless of how large the transactional table becomes.
 - **Blue-green deployment** guarantees that releasing a new version never interrupts live traffic.
 
 ---
@@ -93,11 +94,12 @@ TradePulse solves these gaps by separating the pipeline into clear layers:
 | O3 | Achieve automated test and style compliance | pytest suite passing, flake8 clean (exit code 0) |
 | O4 | Package the service for portable deployment | Multi-stage Dockerfile + docker-compose running API and DB together |
 | O5 | Automate quality gating and release | GitHub Actions pipeline: lint → test → SonarQube gate → image push |
-| O6 | Deploy with zero downtime | Blue-green release on AWS with health-checked traffic switch and rollback |
-| O7 | Operate at realistic data scale | **1,000,000+ synthetic trade records** loaded into AWS RDS |
-| O8 | Implement a lakehouse medallion pipeline | Working Bronze, Silver and Gold layers in S3 |
+| O6 | Deploy with zero downtime | Live cloud deployment with a blue-green release (Docker Compose + Nginx), health-checked traffic switch and rollback |
+| O7 | Operate at realistic data scale | **1,000,000+ synthetic trade records** loaded into PostgreSQL |
+| O8 | Implement a lakehouse medallion pipeline | Working Bronze, Silver and Gold Parquet layers in the data lake |
 | O9 | Deliver an analytical model, not raw tables | Gold star schema: 3 dimension tables + 1 fact table |
 | O10 | Deliver decision-support analytics | Streamlit dashboard with KPIs and 4+ visualisations on Gold data |
+| O11 | Run the pipeline without manual steps | A scheduler runs Bronze → Silver → Gold from control tables, and each task's result is recorded |
 
 ---
 
@@ -110,9 +112,10 @@ TradePulse solves these gaps by separating the pipeline into clear layers:
 - Unit + integration testing with pytest; linting with flake8
 - Multi-stage Docker build and a local docker-compose stack
 - GitHub Actions CI/CD with SonarQube/SonarCloud quality gate
-- AWS deployment: RDS PostgreSQL, S3 lakehouse, ECS Fargate, ALB, blue-green traffic shift
+- Live cloud deployment on a provider chosen later: PostgreSQL, data lake, blue-green release behind Nginx
 - Synthetic data generation at 1M+ record scale
-- PySpark/AWS Glue Medallion ETL (Bronze → Silver → Gold)
+- PySpark Medallion ETL (Bronze → Silver → Gold), with no vendor-specific APIs
+- Metadata-driven orchestration: control tables, run log and a scheduled runner
 - Star schema dimensional model in the Gold layer
 - Streamlit analytics dashboard
 
@@ -123,7 +126,8 @@ TradePulse solves these gaps by separating the pipeline into clear layers:
 - Machine learning price prediction or forecasting models
 - Mobile or web front-end beyond the analytical dashboard
 - User authentication and payment gateway integration
-- Multi-region disaster recovery
+- Multi-region disaster recovery, or failover between hosts
+- A dependency on any one cloud provider's proprietary services
 
 The exclusion of ML is a deliberate design decision: the Gold layer's deliverable is a **dimensional model** for reporting, which is the standard analytical end-state for a data engineering project. This keeps the scope achievable within the term while remaining architecturally complete.
 
@@ -164,29 +168,34 @@ TradePulse models a simplified electronic trading platform. A trader holds a por
                         └────────────┬─────────────┘
                                      │ REST (JSON)
                                      ▼
-                     ┌───────────────────────────────┐
-                     │   FastAPI Service (Docker)    │
-                     │  /health  /stocks  /orders    │
-                     │  /portfolios  /data/ingest    │
-                     └───────┬───────────────┬───────┘
-                             │               │
-             transactional   │               │  health check
-                writes       │               │  (ALB target group)
-                             ▼               ▼
-              ┌──────────────────────┐  ┌──────────────────────────┐
-              │  AWS RDS PostgreSQL  │  │  AWS ECS Fargate         │
-              │  (OLTP, 1M+ trades)  │  │  Blue ▲   Green ▲        │
-              └──────────┬───────────┘  │  via ALB + CodeDeploy    │
-                         │              └──────────────────────────┘
-                         │ batch extract
-                         ▼
+                        ┌──────────────────────────┐
+                        │   Nginx traffic switch   │
+                        └──────┬────────────┬──────┘
+                               ▼            ▼
+                     ┌─────────────┐    ┌─────────────┐
+                     │ FastAPI     │    │ FastAPI     │
+                     │ BLUE        │    │ GREEN       │
+                     └──────┬──────┘    └──────┬──────┘
+                            └───────┬──────────┘
+                                    │ transactional writes
+                                    ▼
               ┌──────────────────────────────────────────┐
-              │           AWS S3 Data Lake               │
+              │              PostgreSQL                  │
+              │  public.*  OLTP tables (1M+ trades)      │
+              │  etl.*     pipeline control tables       │
+              └──────────────────┬───────────────────────┘
+                                 │
+       cron (scheduler) ──> python -m pipeline.run (PySpark)
+                                 │
+                                 ▼
+              ┌──────────────────────────────────────────┐
+              │     Data lake under LAKE_ROOT            │
+              │     (local folder, MinIO or S3)          │
               │  bronze/  raw Parquet, as-is             │
               │  silver/  cleaned, deduped, enriched     │
               │  gold/    star schema (facts + dims)     │
               └──────────────────┬───────────────────────┘
-                                 │ PySpark / AWS Glue
+                                 │ reads Gold only
                                  ▼
                     ┌────────────────────────────┐
                     │  Streamlit Dashboard       │
@@ -196,12 +205,13 @@ TradePulse models a simplified electronic trading platform. A trader holds a por
 
 **Flow in words:**
 
-1. The client calls the FastAPI REST endpoints.
-2. Transactional records are written to AWS RDS PostgreSQL.
-3. A batch extract copies raw rows from RDS to the S3 **Bronze** layer as Parquet.
-4. A transformation job cleans and conforms the data into the S3 **Silver** layer.
-5. A modelling job builds the star schema in the S3 **Gold** layer.
-6. The Streamlit dashboard reads only Gold-layer data and renders analytics.
+1. The client calls the FastAPI REST endpoints through Nginx, which sends traffic to the live (blue or green) version.
+2. Transactional records are written to PostgreSQL.
+3. The scheduler starts the pipeline runner, which reads the control tables to decide what to run and in what order.
+4. **Bronze** tasks copy source rows to Parquet.
+5. **Silver** tasks clean and conform the data.
+6. **Gold** tasks build the star schema.
+7. The Streamlit dashboard reads only Gold-layer data, using the run log to pick the latest successful batch.
 
 ---
 
@@ -272,20 +282,21 @@ This normalised schema is correct for transactions but unsuitable for analytics.
 |---|---|---|
 | API framework | **FastAPI (Python 3.11)** | Async performance, automatic OpenAPI documentation, Pydantic request/response validation — validation is critical when ingesting financial records |
 | ORM / DB driver | **SQLAlchemy + psycopg2** | Portable models, connection pooling, safe parameterised queries, and support for bulk inserts at million-row scale |
-| Relational database | **AWS RDS PostgreSQL** | Managed, backed-up, ACID-compliant OLTP store; correct tool for transactional writes and joins |
-| Object storage / lakehouse | **AWS S3** | Cheap, durable, virtually unlimited storage for Parquet lake layers. Analytical files should not live in the transactional database |
-| ETL engine | **PySpark (locally) / AWS Glue** | Distributed transformation of large Parquet datasets; columnar reads and partitioned writes |
+| Relational database | **PostgreSQL 15** | ACID-compliant OLTP store; also holds the pipeline control tables. Runs in Docker or as any managed PostgreSQL |
+| Lake storage | **Local folder or MinIO**, or the chosen cloud's object storage | Parquet lake layers, located by the `LAKE_ROOT` setting. Analytical files should not live in the transactional database |
+| ETL engine | **PySpark** | Distributed transformation of large Parquet datasets; plain PySpark, so AWS Glue or another Spark service can run it |
+| Orchestration | **cron + control tables** | What to run, its dependencies and its history are data in PostgreSQL, not tied to a cloud scheduler |
 | Unit/integration testing | **pytest** | Standard Python test framework; fixtures make database and API tests clean |
 | Style enforcement | **flake8** | Enforces PEP 8, catches unused imports and excessive complexity before review |
 | Static analysis gate | **SonarQube / SonarCloud** | Objective quality gate on bugs, vulnerabilities, code smells and coverage — prevents low-quality code from reaching production |
-| Containerization | **Docker + Docker Compose** | Guarantees identical runtime locally and in the cloud; compose brings up API and PostgreSQL together |
+| Containerization | **Docker + Docker Compose** | Guarantees identical runtime locally and on any server; compose brings up the whole stack |
 | CI/CD | **GitHub Actions** | Automates lint, test, scan, build and release on every push |
-| Container registry | **AWS ECR** | Versioned private image storage consumed by ECS |
-| Compute for deployment | **AWS ECS Fargate** | Serverless containers — no cluster to patch or scale manually |
-| Load balancing | **AWS ALB + 2 target groups** | Enables the blue/green split and health-checked traffic shifting |
-| Release orchestration | **AWS CodeDeploy** | Native blue-green deployments with automatic rollback |
+| Container registry | **GitHub Container Registry** | Versioned image storage next to the repository, usable from any host |
+| Traffic switching | **Nginx** | Sends traffic to the blue or green API and reloads without dropping in-flight requests |
 | Dashboard | **Streamlit** | Fastest route to a data application in pure Python, ideal for an analytics deliverable |
 | Version control | **Git + GitHub (branch strategy)** | Feature-branch workflow with `main` / `dev` / feature branches protects the production line |
+
+**Cloud platform:** to be chosen later. The stack is deployed there for the live system; a laptop with Docker is used for development. If the choice is AWS, RDS, S3, Glue and EventBridge can stand in for the matching components.
 
 ---
 
@@ -303,12 +314,13 @@ This table is the core justification of the project: every concept taught in the
 | Containerization | Multi-stage Dockerfile, docker-compose stack |
 | CI/CD automation | GitHub Actions workflow across 5 stages |
 | Static code analysis | SonarQube quality gate blocking the pipeline on new issues |
-| Cloud deployment | AWS ECS Fargate behind an ALB |
+| Cloud deployment | Docker Compose stack deployed live on a cloud platform, not tied to one provider |
 | Zero-downtime release | Blue-green deployment with health checks and rollback |
-| Managed database service | AWS RDS PostgreSQL |
+| Database service | PostgreSQL in Docker; any managed PostgreSQL through `DATABASE_URL` |
 | Synthetic data generation at scale | 1,000,000+ record generator with reproducibility seed |
-| Object storage / data lake | S3 Bronze, Silver, Gold layers in Parquet |
-| Batch ETL / distributed processing | PySpark / Glue transformation jobs |
+| Object storage / data lake | Bronze, Silver, Gold Parquet layers (local folder, MinIO or S3) |
+| Batch ETL / distributed processing | PySpark transformation jobs |
+| Pipeline orchestration | Control tables with dependencies, watermarks and a run log |
 | Medallion architecture | Three-layer progressive refinement pipeline |
 | Dimensional modelling | Gold-layer star schema with fact and dimension tables |
 | Analytical modelling | Aggregate KPIs and grain-defined fact table |
@@ -320,10 +332,11 @@ This table is the core justification of the project: every concept taught in the
 
 ### 11.1 Bronze — Raw Acquisition
 
-- **Input:** direct extract from RDS (`trades`, `orders`, `traders`, `stocks`, `portfolios`)
-- **Output:** `s3://tradepulse-lake/bronze/<entity>/` as Parquet
-- **Rules:** no transformation, no filtering, no cleaning; append-only, partitioned by extraction date
-- **Purpose:** an immutable audit trail — we can always reprocess from source truth
+- **Input:** extract from PostgreSQL (`trades`, `orders`, `traders`, `stocks`, `portfolios`, `positions`, `price_history`)
+- **Output:** `LAKE_ROOT/bronze/<entity>/batch_id=<id>/` as Parquet
+- **Load type:** `orders`, `trades` and `price_history` are incremental (watermark plus a 1-hour overlap); the other tables are full copies
+- **Rules:** no transformation, no filtering, no cleaning; append-only, one folder per batch
+- **Purpose:** an audit trail of what was extracted, so later layers can be rebuilt from it
 
 ### 11.2 Silver — Cleansed & Conformed
 
@@ -331,29 +344,41 @@ Silver repairs the defects that are unavoidable in generated and operational dat
 
 | Transformation | Reason |
 |---|---|
-| Remove duplicate `trade_id` records | Retries and batch re-runs can duplicate rows |
-| Quarantine malformed or unparseable records | Defence in depth: RDS `CHECK` constraints already reject negative prices, zero quantities and negative commissions, so this catches corruption introduced in Bronze or in historical source data rather than dirty OLTP rows |
+| Remove duplicate `trade_id` records | The incremental overlap window and re-runs can duplicate rows |
+| Quarantine malformed or unparseable records | Defence in depth: PostgreSQL `CHECK` constraints already reject negative prices, zero quantities and negative commissions, so this catches corruption introduced in Bronze or in historical source data rather than dirty OLTP rows |
 | Cast timestamps to a single timezone and truncate to the day | Enables consistent date-level aggregation |
 | Standardise ticker symbols (uppercase, trimmed) | Prevents `aapl` and `AAPL` being treated as different stocks |
 | Derive `gross_amount`, `net_amount`, `commission_rate` | Business metrics computed once, centrally |
 | Validate that `executed_at` falls inside a trading session | Flags corrupted synthetic or edge-case rows |
-| Reconcile `orders.filled_quantity` against the sum of its fills | The only invariant RDS cannot `CHECK` (it spans rows); catches a lost or duplicated fill |
+| Reconcile `orders.filled_quantity` against the sum of its fills | The only invariant the database cannot `CHECK` (it spans rows); catches a lost or duplicated fill |
 | Join trade → order → stock → trader to create a denormalised conformed view | Removes repeated join cost from downstream steps |
 
-**Output:** `s3://tradepulse-lake/silver/trades/` — clean, typed, keyed Parquet.
+**Output:** `LAKE_ROOT/silver/trades/batch_id=<id>/` — clean, typed, keyed Parquet, rebuilt in full each run.
 
 ### 11.3 Gold — Business-Ready Analytical Model
 
-- **Output:** `s3://tradepulse-lake/gold/` — star schema tables (Section 12)
-- **Rules:** aggregated to a defined grain, surrogate keys assigned, fully denormalised for fast dashboard queries
+- **Output:** `LAKE_ROOT/gold/<table>/batch_id=<id>/` — star schema tables (Section 12), rebuilt in full each run
+- **Rules:** aggregated to a defined grain, surrogate keys assigned in source-ID order so they stay the same between rebuilds, fully denormalised for fast dashboard queries
 
 **Layer summary:**
 
 | Layer | Data quality | Consumer | Partitioning |
 |---|---|---|---|
-| Bronze | Raw, unvalidated | Data engineers (reprocessing) | By extraction date |
-| Silver | Clean, typed, conformed | Downstream modelling jobs | By trade date |
-| Gold | Aggregated, modelled | BI dashboard, analysts | By date key |
+| Bronze | Raw, unvalidated | Data engineers (reprocessing) | By batch |
+| Silver | Clean, typed, conformed | Downstream modelling jobs | By batch, then trade date |
+| Gold | Aggregated, modelled | BI dashboard, analysts | By batch, then date key |
+
+### 11.4 Orchestration — Metadata-Driven
+
+Three tables in a separate `etl` schema drive the pipeline:
+
+| Table | Holds |
+|---|---|
+| `etl.task_config` | One row per task: layer, handler, source, target path, load type, watermark column |
+| `etl.task_dependency` | Which tasks must succeed first |
+| `etl.run_log` | Status, watermarks, row counts and errors for every task run |
+
+A scheduler runs `python -m pipeline.run`. A failed task does not move its watermark, tasks that depend on it are skipped, and readers use only batches marked `SUCCESS`. A nightly schedule is the working example; the final frequency is not yet decided. Full design: [`pipeline-control-design.md`](pipeline-control-design.md).
 
 ---
 
@@ -472,33 +497,39 @@ A trading API cannot be taken offline for a release. During downtime, order subm
 
 ```
                     ┌───────────────────────────┐
-        Traffic ───▶│  Application Load Balancer│
+        Traffic ───▶│           Nginx           │
                     └─────────┬─────────────────┘
                               │ 100% traffic
                     ┌─────────▼─────────┐
-                    │  BLUE target group│  ← current stable version
+                    │  BLUE container   │  ← current stable version
                     │  (v1.0 live)      │
                     └───────────────────┘
 
     New release:   ┌───────────────────┐
-                    │ GREEN target group│  ← v1.1 deployed & health-checked
-                    │ (staging traffic) │
+                    │  GREEN container  │  ← v1.1 started & health-checked
+                    │  (no traffic yet) │
                     └───────────────────┘
 
-    After /health passes → ALB shifts traffic Blue → Green
-    On any failure        → CodeDeploy rolls back to Blue automatically
+    After /health passes → Nginx is reloaded to point at Green
+    On any failure        → traffic stays on Blue
 ```
 
 ### 14.3 Release Procedure
 
-1. GitHub Actions builds the image and pushes it to **AWS ECR**.
-2. **CodeDeploy** starts the new task definition in the **Green** target group; Blue keeps serving 100% of traffic.
-3. The ALB performs repeated **`GET /health`** checks against Green.
-4. Only after Green is healthy does CodeDeploy shift listener traffic to it.
-5. If health checks fail, traffic never moves and CodeDeploy triggers an **automatic rollback**.
-6. Blue is retained (not destroyed) until the release is confirmed, so rollback is instant.
+1. GitHub Actions builds the image and pushes it to **GitHub Container Registry**.
+2. A release script on the Docker host, run by a self-hosted GitHub Actions runner or by hand, starts the new image as the idle colour; the live colour keeps serving 100% of traffic.
+3. The script calls **`GET /health`** on the new container repeatedly.
+4. Only after it is healthy does the script point Nginx at it and reload. A reload lets in-flight requests finish.
+5. If health checks fail, traffic never moves and the new container is stopped.
+6. The old container is kept until the release is confirmed, so rollback is one switch back.
 
-**Result:** zero dropped requests during any release, with a one-command path back to the previous version.
+Both versions share one database, so a release's schema changes must work with the old version too.
+
+**Target:** no failed requests during a release. This covers releases only: with a single host, a host failure still causes an outage.
+
+### 14.4 Where It Runs
+
+The live system runs in the cloud on a virtual machine with Docker; a laptop is used for development. The cloud platform will be chosen later. If it is AWS, the same release could instead use ECS Fargate, an ALB and CodeDeploy.
 
 ---
 
@@ -512,7 +543,7 @@ A trading API cannot be taken offline for a release. During downtime, order subm
 | **Unit** | Validation rules | Rejecting a sell order that exceeds held quantity |
 | **Integration** | API contract via FastAPI `TestClient` | `POST /api/v1/orders/create` returns 201; malformed body returns 422 |
 | **Integration** | Read endpoints | `GET /api/v1/stocks/{ticker}` returns the correct payload; unknown ticker returns 404 |
-| **Integration** | Health endpoint | `GET /health` returns 200 (used by ALB/CodeDeploy) |
+| **Integration** | Health endpoint | `GET /health` returns 200 (used by the release script) |
 | **Data** | ETL correctness | Deduplication actually reduces the row count; measures match source totals |
 
 **Target:** ≥80% coverage on the `api/app` layer, with the pytest suite required to pass before any image is built.
@@ -540,10 +571,10 @@ push / pull request
  4. Build         docker build → tag with commit SHA
         │
         ▼
- 5. Publish       push image to AWS ECR
+ 5. Publish       push image to GitHub Container Registry
         │
         ▼
- 6. Release       CodeDeploy blue-green → health check → traffic shift
+ 6. Release       blue-green script → health check → Nginx switch
 ```
 
 Any failing stage stops the pipeline, so a broken build cannot be released.
@@ -581,9 +612,9 @@ Every chart is backed by a documented Gold table and a stated grain, so each num
 
 | Member | Role | Responsibilities |
 |---|---|---|
-| **Bisma Munir** (BSDSF23M005) | Data Engineer & Dashboard Lead | Synthetic data generator (1M records), RDS data loading, S3 lakehouse design, PySpark/Glue Bronze→Silver→Gold jobs, star schema modelling, Streamlit dashboard, Gold-layer validation |
-| **Naimah Rehman** (BSDSF23M011) | Backend Developer & DevOps Lead | OLTP schema and DDL, FastAPI implementation, pytest suite and flake8 configuration, Dockerfile and docker-compose, GitHub Actions workflow, SonarQube setup, AWS ECS/ALB/CodeDeploy blue-green release |
-| **Both** | Integration & QA | Shared architecture decisions, end-to-end verification, documentation, final demonstration |
+| **Bisma Munir** (BSDSF23M005) | Data Engineer & Dashboard Lead | Synthetic data generator (1M records), PostgreSQL data loading, data lake design, PySpark Bronze→Silver→Gold jobs, star schema modelling, Streamlit dashboard, Gold-layer validation |
+| **Naimah Rehman** (BSDSF23M011) | Backend Developer & DevOps Lead | OLTP schema and DDL, FastAPI implementation, pytest suite and flake8 configuration, Dockerfile and docker-compose, GitHub Actions workflow, SonarQube setup, Docker/Nginx blue-green release |
+| **Both** | Integration & QA | Shared architecture decisions, pipeline control tables and runner (split still to be agreed), end-to-end verification, documentation, final demonstration |
 
 The split is deliberately complementary: one member owns the **data plane** (storage → lakehouse → analytics), the other owns the **service plane** (API → tests → containers → cloud), and the contract between them — the relational schema — is designed jointly in Stage 1.
 
@@ -600,11 +631,11 @@ Eight-week plan (dates indicative; adjusted to the course calendar).
 | 3 | pytest suite + flake8 clean-up | Naimah | Passing tests, lint report |
 | 4 | Dockerization + docker-compose stack | Naimah | Reproducible local environment |
 | 5 | CI/CD pipeline + SonarQube gate | Naimah | Green pipeline on every push |
-| 6 | AWS provisioning and blue-green deployment | Naimah | Live URL, zero-downtime release proof |
-| 7 | 1M synthetic records into RDS; Bronze + Silver ETL | Bisma | Seeded database, lake layers populated |
+| 6 | Cloud provisioning and blue-green deployment | Naimah | Live URL, zero-downtime release proof |
+| 7 | 1M synthetic records into PostgreSQL; control tables, Bronze + Silver ETL | Bisma | Seeded database, lake layers populated |
 | 8 | Gold star schema, dashboard, documentation, demo | Bisma | Star schema, live dashboard, final report |
 
-**Buffer:** Weeks 7–8 are intentionally paired so that if the AWS release slips, the data pipeline still progresses independently — the two workstreams are decoupled after Week 1.
+**Buffer:** Weeks 7–8 are intentionally paired so that if the release work slips, the data pipeline still progresses independently — the two workstreams are decoupled after Week 1.
 
 ---
 
@@ -612,13 +643,14 @@ Eight-week plan (dates indicative; adjusted to the course calendar).
 
 | # | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
-| R1 | AWS free-tier limits, cost overruns or credit exhaustion | Medium | High | Keep RDS instance class and ECS task size minimal; stop resources when idle; document all provisioned resources |
+| R1 | Cloud cost overruns or free-tier exhaustion | Medium | High | Choose the platform with cost in mind; keep resources minimal and stop them when idle; document what is provisioned |
 | R2 | Synthetic data proves unrealistic or duplicates on re-run | Medium | Medium | Fixed seed, business-rule constraints, idempotent loader, validation queries on aggregates |
 | R3 | SonarQube quality gate blocks releases late in the schedule | Medium | Medium | Introduce the gate in Week 5, not at the end; fix issues incrementally as they appear |
-| R4 | Blue-green misconfiguration (target group, health check path) | Medium | High | Verify `/health` first via ALB directly; rehearse the release with a trivial image change; confirm rollback works |
+| R4 | Blue-green misconfiguration (Nginx upstream, health check path) | Medium | High | Verify `/health` on each container directly; rehearse the release with a trivial image change; confirm rollback works |
 | R5 | PySpark local setup friction (Java dependency) | Medium | Medium | Provide a documented environment setup; keep transformations portable so they also run as plain Python on small samples |
 | R6 | Scope creep (requests for ML, auth, streaming) | High | Medium | Scope is fixed in Section 4; extras logged as future work rather than implemented |
 | R7 | Team member unavailability near submission | Low | High | Parallel workstreams; every artefact committed to its own branch so partial work is never lost |
+| R8 | Choosing the cloud platform late delays the release milestone | Medium | Medium | Choose it before Week 6; build and test everything with Docker until then |
 
 ---
 
@@ -630,10 +662,10 @@ Eight-week plan (dates indicative; adjusted to the course calendar).
 4. **pytest suite** with coverage report; **flake8** clean run
 5. **Dockerfile** and **docker-compose** stack
 6. **GitHub Actions CI/CD workflow** with a SonarQube quality gate
-7. **Live AWS deployment** using blue-green release, including release log evidence
-8. **AWS RDS PostgreSQL** populated with **1,000,000+ trade records**
-9. **S3 lakehouse** with Bronze, Silver and Gold Parquet layers
-10. **PySpark/Glue transformation jobs** implementing each medallion layer
+7. **Live cloud deployment** using blue-green release, including release log evidence
+8. **PostgreSQL database** populated with **1,000,000+ trade records**
+9. **Data lake** with Bronze, Silver and Gold Parquet layers
+10. **PySpark transformation jobs** and the metadata-driven runner with its control tables
 11. **Star schema** in the Gold layer (3 dimensions + 1 fact table)
 12. **Streamlit dashboard** with KPIs and visualisations
 13. **Documentation:** README, architecture notes, this PID, and a final report
@@ -645,8 +677,9 @@ Eight-week plan (dates indicative; adjusted to the course calendar).
 
 The project is considered complete and successful when:
 
-- A new trade can be submitted through the API, persisted in RDS, and observed in the Gold-layer star schema after the pipeline runs
+- A new trade can be submitted through the API, persisted in PostgreSQL, and observed in the Gold-layer star schema after the pipeline runs
 - The pytest suite passes and flake8 reports zero issues
+- The scheduler runs the pipeline end to end with no manual steps
 - The CI/CD pipeline runs to completion with a passing SonarQube gate
 - A release can be deployed to production with **no failed requests** and with a verified automatic rollback path
 - The database holds **1,000,000+ trade records** and the dashboard still responds in interactive time
@@ -663,8 +696,8 @@ The project is considered complete and successful when:
 5. Docker Documentation — <https://docs.docker.com>
 6. GitHub Actions Documentation — <https://docs.github.com/actions>
 7. SonarQube Documentation — <https://docs.sonarsource.com>
-8. AWS Well-Architected Framework — <https://aws.amazon.com/architecture/well-architected>
-9. AWS CodeDeploy Blue/Green Deployments — <https://docs.aws.amazon.com/codedeploy>
+8. Nginx Documentation — <https://nginx.org/en/docs/>
+9. PostgreSQL Documentation — <https://www.postgresql.org/docs/>
 10. Apache Spark Documentation — <https://spark.apache.org/docs/latest>
 11. Databricks, "What is the Medallion Architecture?" — <https://docs.databricks.com>
 12. Kimball, R. & Ross, M., *The Data Warehouse Toolkit*, 3rd Edition, Wiley, 2013

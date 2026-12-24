@@ -8,26 +8,20 @@ TradePulse is a high-throughput, production-grade Quantitative Trading & Portfol
 ## 🏗️ System Architecture
 
 ```
-[ FastAPI REST Service ] ──(Transactional Ingestion)──> [ AWS RDS PostgreSQL ]
-           │                                                    │
-     (Unit Tests &                                     (1M+ Synthetic Trades)
-   Flake8 + SonarQube)                                          │
-           │                                          [ Medallion ETL Pipeline ]
-           ▼                                                    │
- [ AWS Blue-Green ECS ]                                ┌────────┴────────┐
-                                                       ▼                 ▼
-                                               [ Bronze Layer ]   [ Silver Layer ]
-                                               (Raw Parquet)      (Cleaned/Deduped)
-                                                       │                 │
-                                                       └────────┬────────┘
-                                                                ▼
-                                                        [ Gold Layer (S3) ]
-                                                   (Star Schema: Fact & Dims)
-                                                                │
-                                                                ▼
+[ Nginx ] ──> [ FastAPI (blue / green) ] ──(writes)──> [ PostgreSQL: OLTP + etl control tables ]
+                                                                    │
+                              [ cron ] ──> [ python -m pipeline.run (PySpark) ]
+                                                                    │
+                                                                    ▼
+                                         [ Bronze ] ──> [ Silver ] ──> [ Gold ]
+                                         (raw)         (cleaned)      (star schema)
+                                                  Parquet under LAKE_ROOT
+                                                                    │
+                                                                    ▼
                                                       [ Streamlit Dashboard ]
-                                                      (Market & Portfolio KPIs)
 ```
+
+The system is deployed live in the cloud and does not depend on any one provider; the platform will be chosen later. A laptop with Docker is enough for development.
 
 ---
 
@@ -39,12 +33,18 @@ TradePulse is a high-throughput, production-grade Quantitative Trading & Portfol
 | **2. Code Quality** | pytest + flake8 | Comprehensive test coverage & PEP8 style compliance |
 | **3. Containerization** | Docker & Docker Compose | Multi-stage production container setup |
 | **4. CI/CD & Security** | GitHub Actions + SonarQube | Automated testing & static code vulnerability gate |
-| **5. Cloud Deployment** | AWS ECS Fargate + ALB | Zero-downtime Blue-Green traffic shifting |
-| **6. OLTP Storage** | AWS RDS (PostgreSQL) | Primary transactional data store holding 1M+ trade records |
-| **7. Object Lakehouse** | AWS S3 | Data lake storage holding Bronze, Silver, and Gold Parquet/Delta tables |
-| **8. Data Processing** | PySpark / AWS Glue | Medallion architecture transformations |
-| **9. Analytical Model** | Dimensional Model (Star Schema) | `fact_trades` surrounded by `dim_stock`, `dim_date`, and `dim_trader` |
-| **10. BI Dashboard** | Streamlit | Executive trading analytics, top stocks, and portfolio performance metrics |
+| **5. Cloud Deployment** | Docker Compose + Nginx (platform TBD) | Zero-downtime blue-green traffic switching |
+| **6. OLTP Storage** | PostgreSQL | Primary transactional data store holding 1M+ trade records |
+| **7. Data Lake** | Local folder or MinIO, or the chosen cloud's object storage | Bronze, Silver, and Gold Parquet layers |
+| **8. Data Processing** | PySpark | Medallion architecture transformations |
+| **9. Orchestration** | cron + PostgreSQL control tables | Metadata-driven runs with dependencies, watermarks and a run log |
+| **10. Analytical Model** | Dimensional Model (Star Schema) | `fact_daily_trades` surrounded by `dim_stock`, `dim_date`, and `dim_trader` |
+| **11. BI Dashboard** | Streamlit | Executive trading analytics, top stocks, and portfolio performance metrics |
+
+## 📄 Documentation
+* [Project Initiation Document](docs/project-initiation-document.md)
+* [OLTP Schema Design](docs/schema-design.md)
+* [Metadata-Driven Pipeline Design](docs/pipeline-control-design.md)
 
 ---
 

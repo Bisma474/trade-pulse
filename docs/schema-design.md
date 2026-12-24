@@ -1,6 +1,6 @@
 # TradePulse — OLTP Schema Design
 
-**Layer:** AWS RDS PostgreSQL 15 · **Status:** v1.2 — review items applied · **Version:** 1.2
+**Layer:** PostgreSQL 15 · **Status:** v1.3 — aligned with the [pipeline design](pipeline-control-design.md) · **Version:** 1.3
 **Owners:** Bisma Munir (BSDSF23M005), Naimah Rehman (BSDSF23M011)
 
 ---
@@ -335,7 +335,7 @@ CREATE TRIGGER positions_set_updated_at  BEFORE UPDATE ON positions  FOR EACH RO
 
 Also: `idx_orders_stock_id`, partial `idx_orders_open` (excludes ~1M closed rows), `idx_price_history_trade_date`, `idx_positions_stock_id`.
 
-**Deliberate non-indexes:** no `trades(stock_id)` (column doesn't exist — reached via `order_id`); nothing on `traders(created_at)` or `stocks(sector)` (1,000 and 50 rows — seq scan wins); no standalone `orders(status)`; no index on `commission`/`realized_pnl` (analytical filters belong in Gold). Verify the extraction plan with `EXPLAIN (ANALYZE, BUFFERS)` after loading and `ANALYZE trades`.
+**Deliberate non-indexes:** no `trades(stock_id)` (column doesn't exist — reached via `order_id`); nothing on `traders(created_at)` or `stocks(sector)` (1,000 and 50 rows — seq scan wins); no standalone `orders(status)`; no `orders(updated_at)` (the pipeline scans ~400,000 rows once per run); no index on `commission`/`realized_pnl` (analytical filters belong in Gold). Verify the extraction plan with `EXPLAIN (ANALYZE, BUFFERS)` after loading and `ANALYZE trades`.
 
 ---
 
@@ -402,7 +402,7 @@ Every path that writes cash, holdings or fills follows this sequence exactly:
 
 ## 8. OLTP → Medallion Contract
 
-### 8.1 Bronze extraction watermark (v1.2)
+### 8.1 Bronze extraction watermark (v1.3)
 
 **`trade_id` is the dedupe key, not the watermark.** A PostgreSQL identity column comes from a sequence, and sequence allocation order is not commit order:
 
@@ -412,19 +412,30 @@ Every path that writes cash, holdings or fills follows this sequence exactly:
 4. A commits.
 5. `WHERE trade_id > 101` never sees 100 again.
 
-So Bronze extracts on `created_at` with an overlap window:
+So Bronze extracts on a timestamp with an overlap window. The column, overlap and load type of each table are rows in `etl.task_config`, and each run's `watermark_from` and `watermark_to` are stored in `etl.run_log` (see the [pipeline design](pipeline-control-design.md)):
 
 ```sql
+-- watermark_from = watermark_to of the last SUCCESS (beginning of time on the first run)
+-- watermark_to   = source database now() - 1 minute
 SELECT * FROM trades
- WHERE created_at >= :last_extract_time - INTERVAL '1 hour'
-   AND created_at <  now() - INTERVAL '1 minute';
+ WHERE created_at >= :watermark_from - INTERVAL '1 hour'
+   AND created_at <  :watermark_to;
 ```
+
+| Table | Load | Watermark column | Row kept per key |
+|---|---|---|---|
+| `trades` | incremental | `created_at` | one per `trade_id` |
+| `orders` | incremental | `updated_at` | newest `updated_at` per `order_id` |
+| `price_history` | incremental | `created_at` | one per `price_id` |
+| `traders`, `stocks`, `portfolios`, `positions` | full | — | latest successful batch |
+
+A failed run does not move the watermark, so the next run covers the same rows.
 
 Three properties make this safe:
 
 - `created_at` defaults to `now()`, which is **transaction start time**, not commit time. A transaction can therefore never have a `created_at` later than the moment it began, so a record can only appear *behind* a watermark, never ahead of it — an overlap window catches it.
-- The trailing `now() - 1 minute` keeps the newest, still-committing edge out of the batch.
-- Bronze rewrites are idempotent: land the batch, then dedupe on `trade_id` (and `(order_id, fill_seq)`) before appending, so an overlapping batch cannot double-count.
+- The trailing minute before `now()` keeps the newest, still-committing edge out of the batch.
+- Bronze keeps each raw batch in its own folder, overlap duplicates included, and Silver deduplicates (on `trade_id` for trades). Readers use only batches marked `SUCCESS`, so an overlapping or half-written batch cannot double-count.
 
 **The assumption behind the 1-hour overlap, stated explicitly.** The overlap is a guarantee only if no write transaction stays open longer than the overlap. A transaction open for 75 minutes *would* escape a 1-hour window — its `created_at` is far behind the watermark by the time it commits. That is why the bound is enforced rather than assumed:
 
@@ -433,11 +444,18 @@ Three properties make this safe:
 | Target fill transaction (7.2) | < 50 ms — three row locks, arithmetic, commit; no external calls, no user waits, no batch work inside |
 | `lock_timeout` on the API role | 2 s |
 | `statement_timeout` on the API role | 5 s |
-| Overlap | 1 hour ≈ 720× the timeout budget |
+| `idle_in_transaction_session_timeout` on the API role and any role that writes by hand | 1 min |
+| Overlap | 1 hour = 60× the idle limit |
 
-The consequence: a transaction that would exceed the window is **aborted by timeout**, not left running to escape it. If a future long-running job (bulk load, migration) must write `trades`, it either runs against a table excluded from Bronze or the overlap is raised for that run — never left implicit.
+Each bound covers a different stall: `lock_timeout` a statement waiting for a lock, `statement_timeout` a statement that runs too long, and `idle_in_transaction_session_timeout` a transaction left open with no statement running (a crashed code path, or a manual `BEGIN` never committed). A timed-out statement aborts its transaction; an idle timeout ends the session, which rolls the transaction back. None of the three caps **total** transaction time, so a transaction that keeps sending short statements is not stopped; the fill protocol (7.2) and reconciliation cover that.
 
-**Reconciliation is the backstop, not the hope.** Daily `COUNT(*)`, `SUM(executed_quantity)` and `SUM(gross_amount)` per `trade_date`, recomputed from RDS and compared with Silver, catch any row that escaped the window for any reason (timeout, clock skew, a manual `executed_at` backfill). On a mismatch, re-extract a full snapshot for the affected days — Bronze is append-only and deduped, so re-extraction is safe.
+```sql
+ALTER ROLE <role_name> SET idle_in_transaction_session_timeout = '1min';
+```
+
+The consequence: a stuck transaction is **aborted by timeout**, not left open to escape the window. If a future long-running job (bulk load, migration) must write `trades`, it either runs against a table excluded from Bronze or the overlap is raised for that run — never left implicit.
+
+**Reconciliation is the backstop, not the hope.** Daily `COUNT(*)`, `SUM(executed_quantity)` and `SUM(gross_amount)` per `trade_date`, recomputed from the source database and compared with Silver, catch any row that escaped the window for any reason (timeout, clock skew, a manual `executed_at` backfill). On a mismatch, re-extract a full snapshot for the affected days — Bronze is append-only and Silver dedupes, so re-extraction is safe.
 
 **What Bronze does not rely on:** `trade_id > last_max` as an exact watermark. That is only safe with no concurrent writes, which is not this system. If a strict guarantee were required, the answer is logical decoding (CDC), not an identity sequence — out of scope here.
 
@@ -447,9 +465,11 @@ The consequence: a transaction that would exceed the window is **aborted by time
 
 ### 8.2 Silver and Gold
 
+Both are rebuilt in full on each run. Gold surrogate keys are assigned in source-ID order so they stay the same between rebuilds.
+
 **Silver** (one row per trade, denormalised). Pass-through: `trade_id`, `order_id`, `fill_seq`, `executed_at`, `execution_price`, `executed_quantity`, `commission`, `realized_pnl`. Joined: `portfolio_id`/`side`/`order_type` from `orders`; `stock_id`/`ticker`/`company_name`/`sector`/`market_cap_category`/`exchange` from `stocks` (via `orders.stock_id`); `trader_id`/`risk_tier`/`country` from `traders`. Derived: `gross_amount = execution_price × executed_quantity`; `commission_rate = commission / nullif(gross_amount, 0)`; `net_amount = gross + commission` (BUY) / `gross − commission` (SELL); `trade_date = (executed_at AT TIME ZONE 'UTC')::date`.
 
-**Silver's actual job (v1.2):** RDS already rejects negative prices, zero quantities, negative commission, bad statuses and duplicate keys — so Silver is *not* where dirty financial rows are expected. Silver performs schema/type validation, referential-integrity validation, duplicate detection (overlapping batches), cross-table financial reconciliation (`filled_quantity` = Σ fills, cash movements), late-record handling inside the overlap window, and quarantine of genuinely bad source or historical records. "Drop invalid rows" is defence in depth, not the primary mechanism.
+**Silver's actual job (v1.2):** PostgreSQL already rejects negative prices, zero quantities, negative commission, bad statuses and duplicate keys — so Silver is *not* where dirty financial rows are expected. Silver performs schema/type validation, referential-integrity validation, duplicate detection (overlapping batches), cross-table financial reconciliation (`filled_quantity` = Σ fills, cash movements), late-record handling inside the overlap window, and quarantine of genuinely bad source or historical records. "Drop invalid rows" is defence in depth, not the primary mechanism.
 
 **Gold** (one row per date × stock × trader): `trade_count = COUNT(*)` (count of **fills**, not orders); `buy_volume`/`sell_volume = SUM(executed_quantity) FILTER (WHERE side = …)`; `total_traded_value = SUM(gross_amount)`; `total_traded_quantity = SUM(executed_quantity)`; `avg_execution_price = SUM(gross_amount) / SUM(executed_quantity)` (**not** `AVG(price)`, and **not** a stored average); `total_commission = SUM(commission)`; `net_profit_loss = SUM(realized_pnl)`.
 
@@ -460,14 +480,18 @@ The consequence: a transaction that would exceed the window is **aborted by time
 
 `dim_stock` from `stocks`; `dim_trader` from `traders` (`trader_code = 'T' || lpad(trader_id::text,6,'0')`); `dim_date` generated over the **full dataset range, 2025-01-01 … 2026-12-31 inclusive = 730 calendar days** (365 + 365; both years are common years), with `is_trading_day` from the weekday/holiday rule — **not** from OLTP, and not a 500-day window (v1.2: 500 days does not cover the PID's 24 months). Generate with `generate_series('2025-01-01'::date, '2026-12-31'::date, '1 day')` and assert `count(*) = 730`.
 
+### 8.3 Pipeline control tables
+
+`etl.task_config`, `etl.task_dependency` and `etl.run_log` live in a separate `etl` schema in the same database. They drive the pipeline and are not part of the seven OLTP tables above. Their DDL is in the [pipeline design](pipeline-control-design.md).
+
 ---
 
 ## 9. Migration & Seeding
 
-- **Alembic is the source of truth**; models in `api/app/models/`, engine/session in `api/app/db/`. `alembic revision --autogenerate` must produce an **empty** diff against this design — a non-empty diff is drift.
+- **Alembic is the source of truth**; models in `api/app/models/`, engine/session in `api/app/db/`. `alembic revision --autogenerate` must produce an **empty** diff against this design — a non-empty diff is drift. The `etl` schema and its rows are created through Alembic too, and autogenerate includes that schema.
 - **Seed order:** `stocks` → `price_history` → `traders` → `portfolios` → `orders` → `trades` → `positions`. Set `stocks.current_price` from the latest bar; give each portfolio its opening cash (§4); rebuild `positions` from `trades` at the end and assert it matches.
-- **Load:** generate in 50,000-row chunks → `COPY` into an `UNLOGGED` staging table → set-based `INSERT … SELECT`. `COPY` is ~10× faster than row inserts, and staging pays constraint/index cost once per batch. Commit per batch; never disable triggers (`session_replication_role` is restricted on RDS). `ANALYZE trades` afterwards or the extract plans from stale stats.
-- **Reset:** `TRUNCATE TABLE trades, orders, positions, price_history, portfolios, traders, stocks RESTART IDENTITY;` — children listed explicitly, so no `CASCADE` and nothing unexpected vanishes. `RESTART IDENTITY` reproduces identical keys on re-seed.
+- **Load:** generate in 50,000-row chunks → `COPY` into an `UNLOGGED` staging table → set-based `INSERT … SELECT`. `COPY` is ~10× faster than row inserts, and staging pays constraint/index cost once per batch. Commit per batch; never disable triggers (`session_replication_role` is restricted on managed services such as RDS). `ANALYZE trades` afterwards or the extract plans from stale stats.
+- **Reset:** `TRUNCATE TABLE trades, orders, positions, price_history, portfolios, traders, stocks RESTART IDENTITY;` — children listed explicitly, so no `CASCADE` and nothing unexpected vanishes. `RESTART IDENTITY` reproduces identical keys on re-seed. Because the keys repeat, also run `TRUNCATE etl.run_log;` and clear the whole data lake at the same time.
 - **Regeneration is a reset, not a merge (v1.2):** a fixed seed plus `RESTART IDENTITY` reproduces the same `order_id`/`trade_id` values, so re-running the generator means truncating and reloading — never `INSERT`-ing a second generated dataset alongside the first. No `source_trade_id` column exists, because a second identity would be a second source of truth for the same row (10.13).
 - **Idempotency:** the two `UNIQUE` keys turn a duplicate re-run of the *loader* into a conflict, not a double count. Re-runs use `ON CONFLICT DO NOTHING` and fail loudly if conflicts exceed a tolerance.
 
@@ -480,14 +504,14 @@ The consequence: a transaction that would exceed the window is **aborted by time
 | 10.1 | **7th table `positions`** | table / aggregate / JSON on portfolio | moderate — touches API, generator, seed order | Does the PID's "5+ tables" allow 7, and must the ERD in the report change? |
 | 10.2 | **`trades.realized_pnl` stored** | store at fill / FIFO in Silver / drop `net_profit_loss` | **high** — removing it makes Gold's P&L unfillable | Is simulator-computed P&L acceptable as source truth? If not, drop the column **now**. |
 | 10.3 | **`total_equity` not stored** | omit / maintain on fill / materialised view | low (DB), but API must compute it | PID's table lists it — the report must record the deviation or contradict the schema. |
-| 10.4 | **`citext` email** | citext / unique `lower(email)` / plain | medium — duplicates block index creation | Does the RDS extension list allow `citext`? |
+| 10.4 | **`citext` email** | citext / unique `lower(email)` / plain | medium — duplicates block index creation | Does the chosen database host allow `citext`? |
 | 10.5 | **cached `filled_quantity`** | cache / always `SUM` | low, but a wrong value is invisible | Accept a second writer + nightly check, or drop the cache? |
 | 10.6 | **no `trades` partitioning** | heap / monthly RANGE / BRIN | low | If marks reward partitioning, that's a reporting choice — say so explicitly. |
 | 10.7 | **no `stock_id` on `trades`** | normalised / denormalised | low | Is the 1M-row Silver join worth avoiding? |
 | 10.8 | **`RESTRICT` on every FK** | RESTRICT / CASCADE | low | Any demo script that deletes traders/portfolios must delete leaves first. |
 | 10.9 | **`VARCHAR` + `CHECK` enums** | CHECK / native ENUM | low | — |
 | 10.10 | **session rule in generator, not DB** | generator / CHECK / lookup table | low | Puts the rule in two places if also in Silver. |
-| 10.11 | **what Silver can actually clean** | — | — | With these constraints RDS cannot hold dirty rows, so Silver's "drop invalid" is defence-in-depth. **State this in the report**, or produce a controlled bad batch in Bronze. |
+| 10.11 | **what Silver can actually clean** | — | — | With these constraints PostgreSQL cannot hold dirty rows, so Silver's "drop invalid" is defence-in-depth. **State this in the report**, or produce a controlled bad batch in Bronze. |
 | 10.12 | **`trade_id` is a dedupe key, not a watermark** | created_at+overlap / trade_id / CDC | low now, high later | Commit order ≠ sequence order. If the overlap assumption is unacceptable, CDC is the only strict answer. |
 | 10.13 | **no `source_trade_id`** | add / rely on reset+reseed | medium — a column on 1M rows | Regeneration is documented as reset, not merge. Does the marker expect provenance columns? |
 | 10.14 | **no cash ledger table** | ledger / opening-balance assumption | medium — 8th table, second source of truth | Opening cash is a seeded constant; cash movements are reconstructible from `trades`. Acceptable for the PID scope? |
@@ -510,7 +534,7 @@ Executed against a throwaway `postgres:15` container — v1.1 on 2026-11-14, re-
 - [x] Accounting policy (7.1) reproduced by a reference implementation: `avg_cost` 100.5 → 107.2 → 107.2 (unchanged on partial sale) → 0 on exit; `realized_pnl` 132.8 + 23.2 = **156.0**, equal to `(gross − commissions) − total cost basis = 1764 − 1608`.
 - [x] `generate_series('2025-01-01','2026-12-31','1 day')` = **730 rows, 522 weekdays** — the date-dimension claim (8.2) and the price-history estimate both check out.
 - [x] Deleting a `stocks` parent is refused by `price_history_stock_fk`, and a `portfolios` parent by `positions_portfolio_fk` — `RESTRICT`, no `CASCADE` remains. Delete succeeds once children are gone.
-- [ ] RDS behaviour unverified — `citext` not yet created there (fallback in 10.4).
+- [ ] Managed PostgreSQL (e.g. RDS) unverified — `citext` not yet created on one (fallback in 10.4).
 - [ ] Bulk-load timing at 1M rows unmeasured; section 9 is a design, not a benchmark.
 - [ ] Concurrency behaviour (7.2) is reasoned from Postgres lock semantics, not stress-tested with two concurrent sessions; needs an integration test once the API exists.
 - [ ] The accounting test above validates the *policy*, not the API — no application code applies it yet.
@@ -531,9 +555,19 @@ Accepted from review:
 2. Order-row lock added to the fill protocol, with a fixed lock ordering to avoid deadlocks (7.2).
 3. Weighted-average cost and realized P&L policy specified, including commission capitalisation and rounding (7.1).
 4. `MARKET ⇒ limit_price IS NULL` and `status` ⇔ `filled_quantity` consistency enforced by `CHECK` (§4, §5).
-5. `dim_date` covers the full 24-month range, 731 rows, with a trading-day flag (8.2).
+5. `dim_date` covers the full 24-month range, 730 rows, with a trading-day flag (8.2).
 6. `ON DELETE CASCADE` removed from `price_history` and `positions`; `ON DELETE RESTRICT` written explicitly on all eight FKs (§2, §5). The old cascades were dead code — the `orders` FK blocked the parent delete first.
 7. Opening portfolio cash and `current_price` ↔ `price_history` synchronisation documented (§4, §9).
 8. PID corrected: the additive-measures claim and the Silver cleaning description.
 
 Rejected, with reasons in §10 and §12: `source_trade_id`, `cash_transactions`, aggregate-fill trigger, `CHAR(2)` → `VARCHAR(2)`, `trade_id` as an exact watermark.
+
+## 14. Change Log — v1.2 → v1.3
+
+1. The design no longer depends on AWS: the database is any PostgreSQL 15, on a cloud platform chosen later.
+2. Bronze extraction is driven by `etl.task_config` and `etl.run_log`; `orders` and `price_history` are incremental as well as `trades` (8.1).
+3. Deduplication moved from the Bronze append to Silver (8.1).
+4. Silver and Gold are rebuilt in full each run (8.2).
+5. Control tables added in a separate `etl` schema (8.3); reset now also clears the run log and the lake (9).
+6. Corrected the `dim_date` row count in the v1.2 change log from 731 to 730.
+7. Added `idle_in_transaction_session_timeout` (1 min): the statement and lock timeouts did not stop an idle open transaction from outlasting the overlap (8.1).
