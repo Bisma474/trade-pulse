@@ -1,6 +1,6 @@
 # TradePulse — OLTP Schema Design
 
-**Layer:** PostgreSQL 15 · **Status:** v1.4 — API order handling and 2027 dates settled · **Version:** 1.4
+**Layer:** PostgreSQL 15 · **Status:** v1.5 — Gold columns fixed · **Version:** 1.5
 **Owners:** Bisma Munir (BSDSF23M005), Naimah Rehman (BSDSF23M011)
 
 ---
@@ -498,6 +498,28 @@ Both are rebuilt in full on each run. Gold surrogate keys are assigned in source
 
 **Hourly activity (v1.4)**, for the day × hour heatmap: `gold.agg_hourly_activity`, one row per date × hour, both taken from `executed_at` in **New York time**, with `trade_count`, `total_traded_quantity` and `total_traded_value`. `date_key` joins `dim_date`. For an in-session trade the New York date equals `trade_date`; an out-of-session trade can fall on the previous day, so compare the two tables on grand totals, not per date.
 
+**Gold columns (v1.5).** `date_key` is an integer `YYYYMMDD`, for example `20250102`. No Gold column is null. In `fact_daily_trades` it is `trade_date` (UTC); in `agg_hourly_activity` it is the New York date.
+
+| Table | Columns |
+|---|---|
+| `dim_date` | `date_key` int32; `full_date` date; `day_name` string; `day_of_week` int32 (1 = Monday … 7); `month`, `quarter`, `year` int32; `is_trading_day` bool |
+| `dim_stock` | `stock_key`, `stock_id` int64; `ticker`, `company_name`, `sector`, `market_cap_category`, `exchange` string |
+| `dim_trader` | `trader_key` int64; `trader_code`, `risk_tier`, `country` string; `account_created_date` date (UTC) |
+| `fact_daily_trades` | `date_key` int32; `stock_key`, `trader_key`, `trade_count` int64; `buy_volume`, `sell_volume`, `total_traded_quantity` decimal(28,4); `total_traded_value` decimal(38,10); `avg_execution_price` decimal(18,6); `total_commission` decimal(22,4); `net_profit_loss` decimal(30,4) |
+| `agg_hourly_activity` | `date_key` int32; `hour_of_day` int32 (0–23, New York); `trade_count` int64; `total_traded_quantity` decimal(28,4); `total_traded_value` decimal(38,10) |
+
+- `dim_stock.stock_id` is the source key. Surrogate keys count from 1 in source-ID order.
+- `buy_volume`, `sell_volume` and `net_profit_loss` are 0, not null, when nothing applies.
+- `total_traded_value` keeps 10 decimals, so Gold totals equal PostgreSQL's exactly. `avg_execution_price` is rounded to 6.
+
+**Reading Gold (v1.5).**
+
+- Path: `<LAKE_ROOT>/gold/<table>/batch_id=<id>/`. `fact_daily_trades` is also partitioned by `date_key`, so read that column back as int32.
+- Read all tables from one batch: the latest in which every Gold task is `SUCCESS`.
+- Average price = `SUM(total_traded_value) / SUM(total_traded_quantity)`; never average the column.
+- Average commission per trade = `SUM(total_commission) / SUM(trade_count)`.
+- Do not drop fact rows on non-trading days: API orders are accepted at any time.
+
 ### 8.3 Pipeline control tables
 
 `etl.task_config`, `etl.task_dependency` and `etl.run_log` live in a separate `etl` schema in the same database. They drive the pipeline and are not part of the seven OLTP tables above. Their DDL is in the [pipeline design](pipeline-control-design.md).
@@ -596,3 +618,8 @@ Rejected, with reasons in §10 and §12: `source_trade_id`, `cash_transactions`,
 2. Out-of-session trades are accepted, flagged in Silver and counted in Gold (7, 8.2).
 3. `dim_date` extended to 2027-12-31, 1,095 rows (8.2).
 4. Added `gold.agg_hourly_activity` for the heatmap; the fact grain is unchanged (8.2).
+
+## 16. Change Log — v1.4 → v1.5
+
+1. Gold column names and types fixed, with rules for reading Gold (8.2).
+2. `dim_stock` gains `stock_id`, the source key.
