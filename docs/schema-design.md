@@ -366,7 +366,7 @@ This defines `avg_cost` and `realized_pnl` so OLTP, Silver and Gold cannot disag
 | **BUY fill** | `basis_added = (execution_price × executed_quantity) + commission`; `avg_cost = (quantity × avg_cost + basis_added) / (quantity + executed_quantity)`; `quantity += executed_quantity`; `realized_pnl = NULL` |
 | **SELL fill** | `cost_basis = avg_cost × executed_quantity`; `realized_pnl = (execution_price × executed_quantity) − cost_basis − commission`; `quantity −= executed_quantity`; **`avg_cost` unchanged** (a partial sale does not move the average) |
 | **Full exit** | `quantity = 0` **and** `avg_cost = 0`, row retained (see §4) |
-| **Rounding** | `avg_cost` rounded to 6 dp (banker's rounding, `ROUND(x, 6)`) on each write; `realized_pnl` rounded to 4 dp at the fill. Cost basis of a sale uses the *stored* `avg_cost`, so a replay reproduces the same number |
+| **Rounding** | `avg_cost` rounded to 6 dp (banker's rounding, half to even) on each write; `realized_pnl` rounded to 4 dp at the fill. Cost basis of a sale uses the *stored* `avg_cost`, so a replay reproduces the same number |
 | **Gold** | `net_profit_loss = SUM(realized_pnl)` — already net; Gold must **not** subtract commission again. `total_commission` stays a separate reporting measure |
 
 Consequence to state in the report: partial fills of one BUY order apply commission **per fill**, so an order filled in three pieces capitalises three commissions. That is realistic (brokers charge per execution) and it is why `commission` is not stored on `orders`.

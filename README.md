@@ -41,6 +41,21 @@ The system is deployed live in the cloud and does not depend on any one provider
 | **10. Analytical Model** | Dimensional Model (Star Schema) | `fact_daily_trades` surrounded by `dim_stock`, `dim_date`, and `dim_trader` |
 | **11. BI Dashboard** | Streamlit | Executive trading analytics, top stocks, and portfolio performance metrics |
 
+## Local setup
+
+Needs Docker Desktop and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync --all-groups
+docker compose up -d --wait
+uv run alembic upgrade head
+uv run python scripts/seed.py --trades 10000 --seed 42
+uv run pytest
+```
+
+PostgreSQL listens on `localhost:5433`. Add `--reset` to `seed.py` to replace existing data; once a
+data lake exists, clear it at the same time. `scripts/fetch_market_data.py` refreshes the committed prices.
+
 ## 📄 Documentation
 * [Project Initiation Document](docs/project-initiation-document.md)
 * [OLTP Schema Design](docs/schema-design.md)

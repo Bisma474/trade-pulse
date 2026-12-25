@@ -1,0 +1,51 @@
+ticker,company_name,sector,market_cap_category,exchange
+AAPL,Apple Inc,Technology,LARGE,NASDAQ
+MSFT,Microsoft Corp,Technology,LARGE,NASDAQ
+NVDA,NVIDIA Corp,Technology,LARGE,NASDAQ
+AMZN,Amazon.com Inc,Consumer Discretionary,LARGE,NASDAQ
+GOOGL,Alphabet Inc,Communication Services,LARGE,NASDAQ
+META,Meta Platforms Inc,Communication Services,LARGE,NASDAQ
+TSLA,Tesla Inc,Consumer Discretionary,LARGE,NASDAQ
+AVGO,Broadcom Inc,Technology,LARGE,NASDAQ
+COST,Costco Wholesale Corp,Consumer Staples,LARGE,NASDAQ
+NFLX,Netflix Inc,Communication Services,LARGE,NASDAQ
+AMD,Advanced Micro Devices Inc,Technology,LARGE,NASDAQ
+PEP,PepsiCo Inc,Consumer Staples,LARGE,NASDAQ
+ADBE,Adobe Inc,Technology,LARGE,NASDAQ
+CSCO,Cisco Systems Inc,Technology,LARGE,NASDAQ
+JPM,JPMorgan Chase & Co,Financials,LARGE,NYSE
+V,Visa Inc,Financials,LARGE,NYSE
+JNJ,Johnson & Johnson,Health Care,LARGE,NYSE
+PG,Procter & Gamble Co,Consumer Staples,LARGE,NYSE
+XOM,Exxon Mobil Corp,Energy,LARGE,NYSE
+UNH,UnitedHealth Group Inc,Health Care,LARGE,NYSE
+HD,Home Depot Inc,Consumer Discretionary,LARGE,NYSE
+BAC,Bank of America Corp,Financials,LARGE,NYSE
+KO,Coca-Cola Co,Consumer Staples,LARGE,NYSE
+CVX,Chevron Corp,Energy,LARGE,NYSE
+DIS,Walt Disney Co,Communication Services,LARGE,NYSE
+MCD,McDonald's Corp,Consumer Discretionary,LARGE,NYSE
+CAT,Caterpillar Inc,Industrials,LARGE,NYSE
+GS,Goldman Sachs Group Inc,Financials,LARGE,NYSE
+IMO,Imperial Oil Ltd,Energy,LARGE,AMEX
+CROX,Crocs Inc,Consumer Discretionary,MID,NASDAQ
+WING,Wingstop Inc,Consumer Discretionary,MID,NASDAQ
+EXEL,Exelixis Inc,Health Care,MID,NASDAQ
+LNTH,Lantheus Holdings Inc,Health Care,MID,NASDAQ
+BOOT,Boot Barn Holdings Inc,Consumer Discretionary,MID,NYSE
+YETI,YETI Holdings Inc,Consumer Discretionary,MID,NYSE
+THO,Thor Industries Inc,Consumer Discretionary,MID,NYSE
+HOG,Harley-Davidson Inc,Consumer Discretionary,MID,NYSE
+ALK,Alaska Air Group Inc,Industrials,MID,NYSE
+AEO,American Eagle Outfitters Inc,Consumer Discretionary,MID,NYSE
+BTG,B2Gold Corp,Materials,MID,AMEX
+UEC,Uranium Energy Corp,Energy,MID,AMEX
+PLAY,Dave & Buster's Entertainment Inc,Communication Services,SMALL,NASDAQ
+JACK,Jack in the Box Inc,Consumer Discretionary,SMALL,NASDAQ
+CAKE,Cheesecake Factory Inc,Consumer Discretionary,SMALL,NASDAQ
+LOCO,El Pollo Loco Holdings Inc,Consumer Discretionary,SMALL,NASDAQ
+SHOE,Shoe Station Group Inc,Consumer Discretionary,SMALL,NASDAQ
+LZB,La-Z-Boy Inc,Consumer Discretionary,SMALL,NYSE
+ETD,Ethan Allen Interiors Inc,Consumer Discretionary,SMALL,NYSE
+REPX,Riley Exploration Permian Inc,Energy,SMALL,AMEX
+EVI,EVI Industries Inc,Industrials,SMALL,AMEX

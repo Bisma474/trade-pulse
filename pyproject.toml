@@ -1,0 +1,30 @@
+[project]
+name = "tradepulse"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "alembic>=1.13",
+    "psycopg2-binary>=2.9",
+    "pydantic-settings>=2",
+    "sqlalchemy>=2.0.30",
+    "tzdata",
+]
+
+[dependency-groups]
+dev = ["faker", "flake8", "pytest", "pytest-cov"]
+data = ["yfinance"]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "app"
+module-root = "api"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]
+
+[tool.coverage.run]
+source = ["app"]
