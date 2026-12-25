@@ -15,6 +15,13 @@ def test_bounds_follow_daylight_saving_and_early_close():
     assert session_bounds(date(2025, 11, 28))[1].hour == 18
 
 
+def test_2027_sessions():
+    days = trading_days(date(2027, 1, 1), date(2027, 12, 31))
+    assert len(days) == 251
+    assert date(2027, 12, 31) in days
+    assert session_bounds(date(2027, 11, 26))[1].hour == 18
+
+
 def test_unknown_year_is_an_error():
     with pytest.raises(ValueError):
-        is_trading_day(date(2027, 1, 4))
+        is_trading_day(date(2028, 1, 3))
