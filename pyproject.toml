@@ -11,7 +11,13 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["faker", "flake8", "pytest", "pytest-cov"]
+dev = [
+    "faker",
+    "flake8",
+    "pyarrow>=27.0.0",
+    "pytest",
+    "pytest-cov",
+]
 data = ["yfinance"]
 
 [build-system]
