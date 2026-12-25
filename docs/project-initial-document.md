@@ -126,7 +126,7 @@ No paid vendor, private dataset or special hardware is required:
 - **Trader profiles** — generated with the `Faker` library, seeded for reproducibility.
 - **1,000,000+ trades and orders** — produced by a custom generator constrained to real market rules: timestamps restricted to trading sessions, prices derived from real historical ranges, realistic share lots, commissions and partial fills.
 
-**Why one million records is realistic:** one million trades over 24 months is roughly 4,000 trades per trading day — normal throughput for a small-to-mid brokerage serving 1,000 traders across 50 listed stocks. As a cross-check, one-minute bars for 50 tickers over a single year already exceed 4.8 million rows, so financial data reaches this volume naturally rather than by artificial padding. Loading uses batched bulk inserts, and a fixed random seed makes the dataset reproducible for grading.
+**Why one million records is realistic:** one million trades over 24 months is roughly 2,000 trades per trading day — normal throughput for a small-to-mid brokerage serving 1,000 traders across 50 listed stocks. As a cross-check, one-minute bars for 50 tickers over a single year already exceed 4.8 million rows, so financial data reaches this volume naturally rather than by artificial padding. Loading uses batched bulk inserts, and a fixed random seed makes the dataset reproducible for grading.
 
 ## 10. Medallion Architecture and Analytical Model
 

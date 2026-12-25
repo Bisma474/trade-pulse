@@ -1,6 +1,6 @@
 # TradePulse — OLTP Schema Design
 
-**Layer:** PostgreSQL 15 · **Status:** v1.3 — aligned with the [pipeline design](pipeline-control-design.md) · **Version:** 1.3
+**Layer:** PostgreSQL 15 · **Status:** v1.4 — API order handling and 2027 dates settled · **Version:** 1.4
 **Owners:** Bisma Munir (BSDSF23M005), Naimah Rehman (BSDSF23M011)
 
 ---
@@ -353,7 +353,7 @@ Also: `idx_orders_stock_id`, partial `idx_orders_open` (excludes ~1M closed rows
 | **Σ child `executed_quantity` ≤ `orders.quantity`** | **not a `CHECK`** (spans rows) — app validates while holding the order lock (7.2); nightly aggregate as backstop |
 | **`filled_quantity` = Σ children** | convention — nightly reconciliation |
 | sell requires sufficient position | app, `SELECT … FOR UPDATE` on `positions` (7.2) |
-| `executed_at` inside a trading session | generator + Silver validation (not the schema) |
+| `executed_at` inside a trading session | generator (seeded data); Silver **flags** others and keeps them (7.3, 8.2). Not the schema, not the API |
 
 Multi-row invariants are the honest gap: the database guarantees each row is valid, not that a set of rows is collectively consistent.
 
@@ -397,6 +397,22 @@ Every path that writes cash, holdings or fills follows this sequence exactly:
 8. `COMMIT`; any failure rolls back the whole set.
 
 **Lock order is fixed — order → portfolio → position — in every code path.** Two transactions on *different* orders but the same portfolio acquire different order locks, then queue on the portfolio lock in the same sequence, so no cycle can form. Never lock in a different order "because it is convenient".
+
+### 7.3 Order handling in the API (v1.4)
+
+The API fills an order when it is created, in full or not at all. There is no background matching service.
+
+| Order | Behaviour |
+|---|---|
+| `MARKET` | Fills the whole quantity at `stocks.current_price` |
+| `LIMIT`, price within the limit (BUY: `current_price ≤ limit_price`; SELL: `current_price ≥ limit_price`) | Fills the whole quantity at `current_price` |
+| `LIMIT`, price outside the limit | Saved as `PENDING` until cancelled |
+| Would fill, but not enough cash (BUY: gross + commission) or shares (SELL) | Refused with `422`; nothing is saved |
+
+- A fill writes the order and its trade in one transaction that follows 7.2. `executed_at` is the time of the fill.
+- A `PENDING` order reserves no cash or shares and **never fills later**, even if the price moves. State this limitation in the report.
+- The API creates no partial fills; the seeded history holds them.
+- Orders are accepted at any time, including outside NYSE hours (about 19:30–02:00 in Pakistan). Silver flags such trades (8.2).
 
 ---
 
@@ -467,7 +483,7 @@ The consequence: a stuck transaction is **aborted by timeout**, not left open to
 
 Both are rebuilt in full on each run. Gold surrogate keys are assigned in source-ID order so they stay the same between rebuilds.
 
-**Silver** (one row per trade, denormalised). Pass-through: `trade_id`, `order_id`, `fill_seq`, `executed_at`, `execution_price`, `executed_quantity`, `commission`, `realized_pnl`. Joined: `portfolio_id`/`side`/`order_type` from `orders`; `stock_id`/`ticker`/`company_name`/`sector`/`market_cap_category`/`exchange` from `stocks` (via `orders.stock_id`); `trader_id`/`risk_tier`/`country` from `traders`. Derived: `gross_amount = execution_price × executed_quantity`; `commission_rate = commission / nullif(gross_amount, 0)`; `net_amount = gross + commission` (BUY) / `gross − commission` (SELL); `trade_date = (executed_at AT TIME ZONE 'UTC')::date`.
+**Silver** (one row per trade, denormalised). Pass-through: `trade_id`, `order_id`, `fill_seq`, `executed_at`, `execution_price`, `executed_quantity`, `commission`, `realized_pnl`. Joined: `portfolio_id`/`side`/`order_type` from `orders`; `stock_id`/`ticker`/`company_name`/`sector`/`market_cap_category`/`exchange` from `stocks` (via `orders.stock_id`); `trader_id`/`risk_tier`/`country` from `traders`. Derived: `gross_amount = execution_price × executed_quantity`; `commission_rate = commission / nullif(gross_amount, 0)`; `net_amount = gross + commission` (BUY) / `gross − commission` (SELL); `trade_date = (executed_at AT TIME ZONE 'UTC')::date`; `is_out_of_session` = `executed_at` is outside that day's NYSE session (v1.4). Flagged trades are **kept** and counted in Gold, so Gold totals still equal PostgreSQL's.
 
 **Silver's actual job (v1.2):** PostgreSQL already rejects negative prices, zero quantities, negative commission, bad statuses and duplicate keys — so Silver is *not* where dirty financial rows are expected. Silver performs schema/type validation, referential-integrity validation, duplicate detection (overlapping batches), cross-table financial reconciliation (`filled_quantity` = Σ fills, cash movements), late-record handling inside the overlap window, and quarantine of genuinely bad source or historical records. "Drop invalid rows" is defence in depth, not the primary mechanism.
 
@@ -478,7 +494,9 @@ Both are rebuilt in full on each run. Gold surrogate keys are assigned in source
 | trade_count, buy_volume, sell_volume, total_traded_value, total_traded_quantity, total_commission, net_profit_loss | additive — `SUM` |
 | avg_execution_price | **non-additive** — recompute as `SUM(total_traded_value) / NULLIF(SUM(total_traded_quantity), 0)` |
 
-`dim_stock` from `stocks`; `dim_trader` from `traders` (`trader_code = 'T' || lpad(trader_id::text,6,'0')`); `dim_date` generated over the **full dataset range, 2025-01-01 … 2026-12-31 inclusive = 730 calendar days** (365 + 365; both years are common years), with `is_trading_day` from the weekday/holiday rule — **not** from OLTP, and not a 500-day window (v1.2: 500 days does not cover the PID's 24 months). Generate with `generate_series('2025-01-01'::date, '2026-12-31'::date, '1 day')` and assert `count(*) = 730`.
+`dim_stock` from `stocks`; `dim_trader` from `traders` (`trader_code = 'T' || lpad(trader_id::text,6,'0')`); `dim_date` generated over **2025-01-01 … 2027-12-31 inclusive = 1,095 calendar days** (v1.4: the 24-month dataset, 2025–2026, plus 2027, when new API orders are placed; all three are common years), with `is_trading_day` from the weekday/holiday rule — **not** from OLTP. Generate with `generate_series('2025-01-01'::date, '2027-12-31'::date, '1 day')` and assert `count(*) = 1095`. The NYSE calendar in `api/app/core/market_calendar.py` must cover the same years.
+
+**Hourly activity (v1.4)**, for the day × hour heatmap: `gold.agg_hourly_activity`, one row per date × hour, both taken from `executed_at` in **New York time**, with `trade_count`, `total_traded_quantity` and `total_traded_value`. `date_key` joins `dim_date`. For an in-session trade the New York date equals `trade_date`; an out-of-session trade can fall on the previous day, so compare the two tables on grand totals, not per date.
 
 ### 8.3 Pipeline control tables
 
@@ -571,3 +589,10 @@ Rejected, with reasons in §10 and §12: `source_trade_id`, `cash_transactions`,
 5. Control tables added in a separate `etl` schema (8.3); reset now also clears the run log and the lake (9).
 6. Corrected the `dim_date` row count in the v1.2 change log from 731 to 730.
 7. Added `idle_in_transaction_session_timeout` (1 min): the statement and lock timeouts did not stop an idle open transaction from outlasting the overlap (8.1).
+
+## 15. Change Log — v1.3 → v1.4
+
+1. API order handling specified: immediate full fill or `PENDING`, no matching service (7.3).
+2. Out-of-session trades are accepted, flagged in Silver and counted in Gold (7, 8.2).
+3. `dim_date` extended to 2027-12-31, 1,095 rows (8.2).
+4. Added `gold.agg_hourly_activity` for the heatmap; the fact grain is unchanged (8.2).

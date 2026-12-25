@@ -9,7 +9,7 @@ Run Bronze → Silver → Gold automatically from control tables, without tying 
 cloud. A scheduler starts one command. The command reads the control tables to decide what to run,
 in what order, and from which point.
 
-This builds on the [OLTP schema design](schema-design.md), v1.3.
+This builds on the [OLTP schema design](schema-design.md), v1.4.
 
 ## 2. Decisions
 
@@ -135,6 +135,22 @@ VALUES
     ('gold.fact_daily_trades', 'gold.dim_stock'),
     ('gold.fact_daily_trades', 'gold.dim_trader'),
     ('gold.fact_daily_trades', 'gold.dim_date');
+```
+
+**Still to add, in migration `0003`:** the heatmap table (schema design, section 8.2).
+
+```sql
+INSERT INTO etl.task_config
+    (task_name, layer, handler, source_table, target_path,
+     load_type, watermark_column, overlap, key_columns)
+VALUES
+    ('gold.agg_hourly_activity', 'GOLD', 'agg_hourly_activity', NULL,
+     'gold/agg_hourly_activity', 'FULL', NULL, '0', '{date_key,hour_of_day}');
+
+INSERT INTO etl.task_dependency (task_name, depends_on)
+VALUES
+    ('gold.agg_hourly_activity', 'silver.trades'),
+    ('gold.agg_hourly_activity', 'gold.dim_date');
 ```
 
 ## 5. How a run works

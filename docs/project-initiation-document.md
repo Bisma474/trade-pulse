@@ -349,7 +349,7 @@ Silver repairs the defects that are unavoidable in generated and operational dat
 | Cast timestamps to a single timezone and truncate to the day | Enables consistent date-level aggregation |
 | Standardise ticker symbols (uppercase, trimmed) | Prevents `aapl` and `AAPL` being treated as different stocks |
 | Derive `gross_amount`, `net_amount`, `commission_rate` | Business metrics computed once, centrally |
-| Validate that `executed_at` falls inside a trading session | Flags corrupted synthetic or edge-case rows |
+| Validate that `executed_at` falls inside a trading session | Flags out-of-session trades (`is_out_of_session`), such as API orders placed outside NYSE hours; they are kept and counted in Gold |
 | Reconcile `orders.filled_quantity` against the sum of its fills | The only invariant the database cannot `CHECK` (it spans rows); catches a lost or duplicated fill |
 | Join trade → order → stock → trader to create a denormalised conformed view | Removes repeated join cost from downstream steps |
 
@@ -445,6 +445,9 @@ This grain is chosen because it answers all the dashboard's questions (daily vol
 **`fact_daily_trades`** — business measures (additive and non-additive, see 12.4)
 `date_key (FK)`, `stock_key (FK)`, `trader_key (FK)`, `trade_count`, `buy_volume`, `sell_volume`, `total_traded_value`, `total_traded_quantity`, `avg_execution_price`, `total_commission`, `net_profit_loss`
 
+**`agg_hourly_activity`** — a small summary beside the star schema, for the day × hour heatmap (the fact grain has no hour). One row per date × hour in New York time:
+`date_key (FK)`, `hour_of_day`, `trade_count`, `total_traded_quantity`, `total_traded_value`
+
 ### 12.4 Design Decisions Worth Noting
 
 - **Surrogate keys** (`stock_key`, `trader_key`) decouple the warehouse from OLTP identifiers, so source-system changes never break historical reporting.
@@ -469,7 +472,7 @@ This grain is chosen because it answers all the dashboard's questions (daily vol
 
 ### 13.2 Why these numbers are realistic
 
-- 1,000,000 trades over 24 months ≈ 1,370 trades per calendar day, or roughly **4,000 trades per trading day** — normal throughput for a small-to-mid brokerage.
+- 1,000,000 trades over 24 months ≈ 1,370 trades per calendar day, or roughly **2,000 trades per trading day** (about 501 sessions) — normal throughput for a small-to-mid brokerage.
 - 1,000 traders averaging 1,000 trades over two years is a plausible active-retail profile.
 - 50 heavily traded large-cap tickers is a realistic watchlist size.
 - As a cross-check, 50 tickers of one-minute OHLCV bars for a single year alone would exceed 4.8 million rows, confirming that financial market data reaches this volume naturally rather than by artificial padding.
