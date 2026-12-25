@@ -392,13 +392,13 @@ The Gold layer's analytical model is a **Kimball star schema**. It is the projec
         ┌────────────────────┐        ┌────────────────────────┐
         │      dim_date      │        │      dim_stock         │
         │  date_key   (PK)   │        │  stock_key      (PK)   │
-        │  full_date         │        │  ticker                │
-        │  day_name          │        │  company_name          │
-        │  month             │        │  sector                │
-        │  quarter           │        │  market_cap_category   │
-        │  year              │        │  exchange              │
-        │  is_trading_day    │        └───────────┬────────────┘
-        └─────────┬──────────┘                    │
+        │  full_date         │        │  stock_id              │
+        │  day_name          │        │  ticker                │
+        │  month             │        │  company_name          │
+        │  quarter           │        │  sector                │
+        │  year              │        │  market_cap_category   │
+        │  is_trading_day    │        │  exchange              │
+        └─────────┬──────────┘        └───────────┬────────────┘
                   │                               │
                   ▼                               ▼
         ┌──────────────────────────────────────────────────────┐
@@ -434,7 +434,7 @@ This grain is chosen because it answers all the dashboard's questions (daily vol
 ### 12.3 Table Definitions
 
 **`dim_stock`** — descriptive attributes of each security
-`stock_key (PK)`, `ticker`, `company_name`, `sector`, `market_cap_category`, `exchange`
+`stock_key (PK)`, `stock_id`, `ticker`, `company_name`, `sector`, `market_cap_category`, `exchange`
 
 **`dim_date`** — calendar attributes for time intelligence
 `date_key (PK)`, `full_date`, `day_name`, `day_of_week`, `month`, `quarter`, `year`, `is_trading_day`
