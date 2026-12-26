@@ -14,6 +14,7 @@ class Settings(BaseSettings):
         "postgresql+psycopg2://tradepulse:tradepulse@localhost:5433/tradepulse"
     )
     lake_root: str = "data/lake"
+    pg_jdbc_jar: str = ""  # only Spark needs it
 
 
 settings = Settings()

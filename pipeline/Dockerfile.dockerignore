@@ -1,0 +1,12 @@
+# Used instead of .dockerignore when building pipeline/Dockerfile.
+.git
+.claude
+.venv
+data
+features
+**/.env*
+**/*.env
+**/__pycache__
+.coverage
+.pytest_cache
+*.pdf

@@ -12,6 +12,11 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      # The same version and checksum are in pipeline/Dockerfile.
+      JDBC_VERSION: 42.7.15
+      JDBC_SHA256: 9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881
+      PG_JDBC_JAR: /tmp/postgresql.jar
     services:
       # Same user, password, database and port as docker-compose, so no settings are needed.
       postgres:
@@ -30,8 +35,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --group pipeline
+      - name: Download the PostgreSQL JDBC driver
+        run: |
+          maven=https://repo1.maven.org/maven2/org/postgresql/postgresql
+          curl -fsSL -o "$PG_JDBC_JAR" "$maven/$JDBC_VERSION/postgresql-$JDBC_VERSION.jar"
+          echo "$JDBC_SHA256  $PG_JDBC_JAR" | sha256sum --check
       - name: Lint
         run: uv run flake8 api pipeline scripts tests
       - name: Check that the migrations match the models
@@ -39,4 +53,4 @@ jobs:
           uv run alembic upgrade head
           uv run alembic check
       - name: Test
-        run: uv run pytest --cov --cov-fail-under=80
+        run: uv run pytest --cov --cov-fail-under=80 -rs  # -rs explains any skip
