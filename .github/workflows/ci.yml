@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      # Same user, password, database and port as docker-compose, so no settings are needed.
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: tradepulse
+          POSTGRES_PASSWORD: tradepulse
+          POSTGRES_DB: tradepulse
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U tradepulse -d tradepulse"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Lint
+        run: uv run flake8 api pipeline scripts tests
+      - name: Check that the migrations match the models
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+      - name: Test
+        run: uv run pytest --cov --cov-fail-under=80

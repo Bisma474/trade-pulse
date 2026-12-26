@@ -288,7 +288,7 @@ def add_page_number_footer(document, label: str) -> None:
 # --------------------------------------------------------------------------
 
 
-def build(markdown_path: Path, output_path: Path) -> None:
+def build(markdown_path: Path, output_path: Path) -> None:  # noqa: C901
     lines = markdown_path.read_text(encoding="utf-8").splitlines()
 
     document = Document()

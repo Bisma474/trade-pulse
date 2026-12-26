@@ -30,7 +30,7 @@ module-root = "api"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["scripts"]
+pythonpath = ["scripts", "."]
 
 [tool.coverage.run]
-source = ["app"]
+source = ["app", "pipeline"]
