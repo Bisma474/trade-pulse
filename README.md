@@ -56,6 +56,26 @@ uv run pytest
 PostgreSQL listens on `localhost:5433`. Add `--reset` to `seed.py` to replace existing data; once a
 data lake exists, clear it at the same time. `scripts/fetch_market_data.py` refreshes the committed prices.
 
+## Running the pipeline
+
+Spark runs in a Linux container. Start the database first (see Local setup), then:
+
+```bash
+docker build -f pipeline/Dockerfile -t tradepulse-pipeline .
+```
+
+PowerShell:
+
+```powershell
+docker run --rm --network trade-pulse_default -v "${PWD}:/app" `
+  -e DATABASE_URL=postgresql+psycopg2://tradepulse:tradepulse@db:5432/tradepulse `
+  tradepulse-pipeline python -m pipeline.run --layer bronze
+```
+
+Inside Docker the database is `db:5432`, not `localhost:5433`. Files appear under `data/lake`.
+Rows newer than one minute wait for the next run. Replace `python -m pipeline.run --layer bronze`
+with `pytest` to run all tests, including the Spark tests that are skipped on Windows.
+
 ## 📄 Documentation
 * [Project Initiation Document](docs/project-initiation-document.md)
 * [OLTP Schema Design](docs/schema-design.md)

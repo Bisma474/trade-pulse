@@ -11,11 +11,12 @@ from sqlalchemy import Engine, func, text
 
 from app.db.session import make_engine
 from pipeline import control
+from pipeline.bronze import extract
 
 logger = logging.getLogger("pipeline")
 
 LOCK_KEY = "hashtext('tradepulse.pipeline')"
-HANDLERS: dict[str, control.Handler] = {}
+HANDLERS: dict[str, control.Handler] = {"extract": extract}
 
 
 @contextmanager
